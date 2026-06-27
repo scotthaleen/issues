@@ -1,0 +1,1069 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "issues API",
+    "summary": "Self-hosted issue tracker API for agent-native development workflows.",
+    "description": "Beta API for the issues CLI and automation clients. Commands and storage may change before a stable release.",
+    "version": "beta"
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current issue-server origin"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {}
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Check server health",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Server health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "summary": "Get project statistics",
+        "operationId": "getStats",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Project"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project statistics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/critical-path": {
+      "get": {
+        "summary": "List issues by transitive unblock impact",
+        "operationId": "getCriticalPath",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Project"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Critical path entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues": {
+      "get": {
+        "summary": "List issues",
+        "operationId": "listIssues",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Project"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["open", "in_progress", "closed"]
+            }
+          },
+          {
+            "name": "label",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Issues",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Issue"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create an issue",
+        "operationId": "createIssue",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/search": {
+      "get": {
+        "summary": "Search issues",
+        "operationId": "searchIssues",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Project"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching issues",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Issue"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/next": {
+      "get": {
+        "summary": "Get the highest-priority ready issue",
+        "operationId": "getNextIssue",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Project"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Next issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/issues/ready": {
+      "get": {
+        "summary": "List ready issues",
+        "operationId": "listReadyIssues",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Project"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ready issues",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Issue"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/current": {
+      "get": {
+        "summary": "Get current issue by project and branch",
+        "operationId": "getCurrentIssue",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/issues/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/IssueID"
+        }
+      ],
+      "get": {
+        "summary": "Get an issue",
+        "operationId": "getIssue",
+        "responses": {
+          "200": {
+            "description": "Issue detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update an issue",
+        "operationId": "updateIssue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Soft-delete an issue",
+        "operationId": "deleteIssue",
+        "responses": {
+          "200": {
+            "description": "Deleted issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/issues/{id}/close": {
+      "post": {
+        "summary": "Close an issue",
+        "operationId": "closeIssue",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Closed issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/reopen": {
+      "post": {
+        "summary": "Reopen an issue",
+        "operationId": "reopenIssue",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reopened issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/claim": {
+      "post": {
+        "summary": "Claim an issue",
+        "operationId": "claimIssue",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "owner": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Claimed issue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/start": {
+      "post": {
+        "summary": "Start work on an issue",
+        "operationId": "startIssue",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["branch"],
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "worktree": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issue marked in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/comments": {
+      "get": {
+        "summary": "List comments",
+        "operationId": "listComments",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Comments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Comment"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Add a comment",
+        "operationId": "addComment",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["body"],
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comment"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/handoff": {
+      "get": {
+        "summary": "Get latest handoff",
+        "operationId": "getLatestHandoff",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Latest handoff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handoff"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create handoff",
+        "operationId": "createHandoff",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created handoff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handoff"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/handoffs": {
+      "get": {
+        "summary": "List handoffs",
+        "operationId": "listHandoffs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handoffs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Handoff"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/children": {
+      "get": {
+        "summary": "List child issues",
+        "operationId": "listChildren",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Child issues",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Issue"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issues/{id}/labels": {
+      "get": {
+        "summary": "List labels",
+        "operationId": "listLabels",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Labels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Add label",
+        "operationId": "addLabel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["label"],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Label added"
+          }
+        }
+      }
+    },
+    "/issues/{id}/labels/{label}": {
+      "delete": {
+        "summary": "Remove label",
+        "operationId": "removeLabel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Label removed"
+          }
+        }
+      }
+    },
+    "/issues/{id}/deps": {
+      "get": {
+        "summary": "List dependencies",
+        "operationId": "listDeps",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dependencies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Dependency"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Add dependency",
+        "operationId": "addDep",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["to_id"],
+                "properties": {
+                  "to_id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Dependency added"
+          }
+        }
+      }
+    },
+    "/issues/{id}/deps/{toID}": {
+      "delete": {
+        "summary": "Remove dependency",
+        "operationId": "removeDep",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IssueID"
+          },
+          {
+            "name": "toID",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dependency removed"
+          }
+        }
+      }
+    },
+    "/docs": {
+      "get": {
+        "summary": "Open Swagger UI documentation",
+        "operationId": "docs",
+        "responses": {
+          "200": {
+            "description": "Swagger UI HTML"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "Get the OpenAPI specification",
+        "operationId": "openAPI",
+        "responses": {
+          "200": {
+            "description": "OpenAPI specification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "parameters": {
+      "Project": {
+        "name": "project",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IssueID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "example": "myproject-42"
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Error response",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "issues": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "Issue": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["open", "in_progress", "closed"]
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "issue_type": {
+            "type": "string"
+          },
+          "owner": {
+            "type": ["string", "null"]
+          },
+          "branch": {
+            "type": ["string", "null"]
+          },
+          "worktree": {
+            "type": ["string", "null"]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "closed_at": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        }
+      },
+      "CreateIssueRequest": {
+        "type": "object",
+        "required": ["project", "title"],
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "issue_type": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UpdateIssueRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "issue_type": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Comment": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "Dependency": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "Handoff": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "HandoffRequest": {
+        "type": "object",
+        "properties": {
+          "done": {
+            "type": "string"
+          },
+          "remaining": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "uncertain": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

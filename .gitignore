@@ -1,0 +1,31 @@
+# Build output
+dist/
+
+# Local scratch / temp
+tmp/
+
+# go-task checksum cache
+.task/
+
+# Issue worktree marker
+.issue
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+
+# Database (local dev)
+*.db
+*.db-shm
+*.db-wal
+
+# Environment
+.env
+
+# Issue tracker (machine-specific config)
+.issues/config.yaml
