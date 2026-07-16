@@ -6,7 +6,7 @@ Guide for AI coding agents working in this repository.
 
 Lightweight, self-hosted issue tracker (`issues`) for AI-agent workflows.
 Go client-server architecture: `issues` CLI talks to `issue-server` daemon over HTTP/JSON, backed by SQLite.
-Module path: `github.com/scotthaleen/issues`. Go 1.25. Two binaries from one module.
+Module path: `github.com/scotthaleen/issues`. Go 1.26.4. Two binaries from one module.
 
 ## Commands
 

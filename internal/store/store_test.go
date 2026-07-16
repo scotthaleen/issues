@@ -95,6 +95,72 @@ func TestDatabaseLifecycle(t *testing.T) {
 	}
 }
 
+func TestMigrationNormalizesLifecycleMetadata(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "issues.db"))
+	if err != nil {
+		t.Fatalf("opening database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	goose.SetBaseFS(nil)
+	if err := goose.SetDialect("sqlite3"); err != nil {
+		t.Fatalf("setting goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 6); err != nil {
+		t.Fatalf("migrating to version 6: %v", err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO issues (id, project, title, status, close_reason, branch, worktree, updated_at, closed_at)
+		VALUES
+			('p-1', 'p', 'Open', 'open', 'stale', 'stale-open', '/tmp/open', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			('p-2', 'p', 'Progress', 'in_progress', 'stale', 'active', '/tmp/active', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z'),
+			('p-3', 'p', 'Closed', 'closed', 'done', 'stale-closed', '/tmp/closed', '2026-01-03T00:00:00Z', NULL)
+	`)
+	if err != nil {
+		t.Fatalf("inserting legacy lifecycle rows: %v", err)
+	}
+	if err := goose.Up(db, "migrations"); err != nil {
+		t.Fatalf("migrating legacy database: %v", err)
+	}
+
+	type lifecycle struct {
+		status      string
+		closeReason *string
+		branch      *string
+		worktree    *string
+		closedAt    *string
+	}
+	rows, err := db.Query(`SELECT status, close_reason, branch, worktree, closed_at FROM issues ORDER BY id`)
+	if err != nil {
+		t.Fatalf("querying normalized rows: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var got []lifecycle
+	for rows.Next() {
+		var item lifecycle
+		if err := rows.Scan(&item.status, &item.closeReason, &item.branch, &item.worktree, &item.closedAt); err != nil {
+			t.Fatalf("scanning normalized row: %v", err)
+		}
+		got = append(got, item)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterating normalized rows: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("normalized row count = %d, want 3", len(got))
+	}
+	if got[0].closeReason != nil || got[0].branch != nil || got[0].worktree != nil || got[0].closedAt != nil {
+		t.Fatalf("open lifecycle metadata not cleared: %+v", got[0])
+	}
+	if got[1].closeReason != nil || got[1].closedAt != nil || got[1].branch == nil || got[1].worktree == nil {
+		t.Fatalf("in-progress lifecycle metadata invalid: %+v", got[1])
+	}
+	if got[2].closeReason == nil || got[2].branch != nil || got[2].worktree != nil ||
+		got[2].closedAt == nil || *got[2].closedAt != "2026-01-03T00:00:00Z" {
+		t.Fatalf("closed lifecycle metadata invalid: %+v", got[2])
+	}
+}
+
 // mustCreate is a test helper that creates an issue and fails the test on error.
 func mustCreate(t *testing.T, s *store.Store, p store.CreateIssueParams) *store.Issue {
 	t.Helper()
