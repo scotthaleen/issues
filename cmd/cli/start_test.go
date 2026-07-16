@@ -53,7 +53,7 @@ func TestEnsureIssueFile_PreservesMarker(t *testing.T) {
 	if err := os.WriteFile(path, []byte("existing\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	if err := ensureIssueFile(dir, "replacement"); err != nil {
+	if err := ensureIssueFile(dir, "existing"); err != nil {
 		t.Fatalf("ensureIssueFile() error = %v", err)
 	}
 	content, err := os.ReadFile(path)
@@ -62,6 +62,17 @@ func TestEnsureIssueFile_PreservesMarker(t *testing.T) {
 	}
 	if got := string(content); got != "existing\n" {
 		t.Fatalf("marker content = %q, want %q", got, "existing\n")
+	}
+}
+
+func TestEnsureIssueFile_RejectsMismatchedMarker(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".issue")
+	if err := os.WriteFile(path, []byte("issues-1\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := ensureIssueFile(dir, "issues-2"); err == nil {
+		t.Fatal("ensureIssueFile() error = nil for mismatched marker")
 	}
 }
 

@@ -186,6 +186,13 @@ func ensureIssueFile(worktreeDir, issueID string) error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("issue marker %s is not a regular file", issueFile)
 		}
+		content, err := os.ReadFile(issueFile)
+		if err != nil {
+			return fmt.Errorf("reading issue marker %s: %w", issueFile, err)
+		}
+		if markerID := strings.TrimSpace(string(content)); markerID != issueID {
+			return fmt.Errorf("issue marker %s contains %q, want %q", issueFile, markerID, issueID)
+		}
 		return nil
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("checking issue marker %s: %w", issueFile, err)

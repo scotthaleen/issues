@@ -388,6 +388,16 @@ func TestUpdateIssue_StatusMaintainsLifecycle(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	created := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Lifecycle"})
+	open, err := s.UpdateIssue(ctx, created.ID, store.UpdateIssueParams{
+		Branch:   ptr("must-not-attach"),
+		Worktree: ptr("must-not-attach"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateIssue(open branch/worktree): %v", err)
+	}
+	if open.Branch != nil || open.Worktree != nil {
+		t.Fatalf("open issue accepted branch/worktree: %v %v", open.Branch, open.Worktree)
+	}
 	mustUpdate(t, s, created.ID, store.UpdateIssueParams{
 		Status:   ptr("in_progress"),
 		Branch:   ptr("issues/p-1"),
@@ -409,6 +419,20 @@ func TestUpdateIssue_StatusMaintainsLifecycle(t *testing.T) {
 	if closed.Branch != nil || closed.Worktree != nil {
 		t.Fatalf("closed issue retained branch/worktree: %v %v", closed.Branch, closed.Worktree)
 	}
+
+	resumed, err := s.UpdateIssue(ctx, created.ID, store.UpdateIssueParams{
+		Status:   ptr("in_progress"),
+		Branch:   ptr("issues/resumed"),
+		Worktree: ptr("/tmp/resumed"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateIssue(closed to in_progress): %v", err)
+	}
+	if resumed.Branch == nil || *resumed.Branch != "issues/resumed" ||
+		resumed.Worktree == nil || *resumed.Worktree != "/tmp/resumed" {
+		t.Fatalf("resumed issue branch/worktree = %v %v", resumed.Branch, resumed.Worktree)
+	}
+	mustClose(t, s, created.ID, "done again")
 
 	reopened, err := s.UpdateIssue(ctx, created.ID, store.UpdateIssueParams{
 		Status:      ptr("open"),
@@ -461,6 +485,7 @@ func TestCloseIssue_ClearsBranchAndWorktree(t *testing.T) {
 
 	created := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Has branch"})
 	mustUpdate(t, s, created.ID, store.UpdateIssueParams{
+		Status:   ptr("in_progress"),
 		Branch:   ptr("feature/test"),
 		Worktree: ptr("/tmp/wt"),
 	})

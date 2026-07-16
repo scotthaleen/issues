@@ -432,13 +432,25 @@ func (s *Store) UpdateIssue(ctx context.Context, id string, p UpdateIssueParams)
 		sets = append(sets, "close_reason = CASE WHEN status = 'closed' THEN ? ELSE NULL END")
 		args = append(args, *p.CloseReason)
 	}
-	if p.Branch != nil && (p.Status == nil || *p.Status == "in_progress") {
-		sets = append(sets, "branch = CASE WHEN status = 'closed' THEN NULL ELSE ? END")
-		args = append(args, *p.Branch)
+	if p.Branch != nil {
+		switch {
+		case p.Status != nil && *p.Status == "in_progress":
+			sets = append(sets, "branch = ?")
+			args = append(args, *p.Branch)
+		case p.Status == nil:
+			sets = append(sets, "branch = CASE WHEN status = 'in_progress' THEN ? ELSE NULL END")
+			args = append(args, *p.Branch)
+		}
 	}
-	if p.Worktree != nil && (p.Status == nil || *p.Status == "in_progress") {
-		sets = append(sets, "worktree = CASE WHEN status = 'closed' THEN NULL ELSE ? END")
-		args = append(args, *p.Worktree)
+	if p.Worktree != nil {
+		switch {
+		case p.Status != nil && *p.Status == "in_progress":
+			sets = append(sets, "worktree = ?")
+			args = append(args, *p.Worktree)
+		case p.Status == nil:
+			sets = append(sets, "worktree = CASE WHEN status = 'in_progress' THEN ? ELSE NULL END")
+			args = append(args, *p.Worktree)
+		}
 	}
 	if p.ParentID != nil {
 		sets = append(sets, "parent_id = ?")
