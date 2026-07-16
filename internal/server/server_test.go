@@ -2,15 +2,17 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
-	"github.com/scotthaleen/issues/internal/server"
-	"github.com/scotthaleen/issues/internal/store"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/scotthaleen/issues/internal/server"
+	"github.com/scotthaleen/issues/internal/store"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
@@ -18,6 +20,10 @@ import (
 
 // newTestServer creates an httptest.Server backed by an in-memory SQLite store.
 func newTestServer(t *testing.T) *httptest.Server {
+	return newTestServerWithConfig(t, server.Config{})
+}
+
+func newTestServerWithConfig(t *testing.T, cfg server.Config) *httptest.Server {
 	t.Helper()
 
 	db, err := sql.Open("sqlite", ":memory:")
@@ -35,30 +41,42 @@ func newTestServer(t *testing.T) *httptest.Server {
 	}
 
 	s := store.NewWithDB(db)
-	h := server.NewHandlers(s)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /docs", h.Docs)
-	mux.HandleFunc("GET /openapi.json", h.OpenAPI)
-	mux.HandleFunc("GET /health", h.Health)
-	mux.HandleFunc("GET /issues/search", h.SearchIssues)
-	mux.HandleFunc("GET /issues", h.ListIssues)
-	mux.HandleFunc("POST /issues", h.CreateIssue)
-	mux.HandleFunc("GET /issues/{id}", h.GetIssue)
-	mux.HandleFunc("PATCH /issues/{id}", h.UpdateIssue)
-	mux.HandleFunc("POST /issues/{id}/close", h.CloseIssue)
-	mux.HandleFunc("POST /issues/{id}/reopen", h.ReopenIssue)
-	mux.HandleFunc("GET /issues/{id}/children", h.ListChildren)
-	mux.HandleFunc("GET /issues/{id}/labels", h.ListLabels)
-	mux.HandleFunc("POST /issues/{id}/labels", h.AddLabel)
-	mux.HandleFunc("DELETE /issues/{id}", h.DeleteIssue)
-	mux.HandleFunc("DELETE /issues/{id}/labels/{label}", h.RemoveLabel)
-	mux.HandleFunc("GET /issues/{id}/comments", h.ListComments)
-	mux.HandleFunc("POST /issues/{id}/comments", h.AddComment)
-
-	ts := httptest.NewServer(mux)
+	ts := httptest.NewServer(server.NewRouter(s, cfg))
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+func TestRouter_RequestID(t *testing.T) {
+	ts := newTestServer(t)
+	resp := mustGet(t, ts.URL+"/health")
+	defer resp.Body.Close() //nolint:errcheck
+	if got := resp.Header.Get("X-Request-ID"); got == "" {
+		t.Fatal("X-Request-ID header is empty")
+	}
+}
+
+func TestRouter_Auth(t *testing.T) {
+	ts := newTestServerWithConfig(t, server.Config{Token: "secret"})
+
+	resp := mustGet(t, ts.URL+"/health")
+	resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/health", nil)
+	if err != nil {
+		t.Fatalf("NewRequestWithContext() error = %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("authenticated GET /health error = %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
 }
 
 func TestDocs(t *testing.T) {
@@ -329,6 +347,46 @@ func TestUpdateIssue_NotFound(t *testing.T) {
 		t.Errorf("expected 404, got %d", resp.StatusCode)
 	}
 	resp.Body.Close() //nolint:errcheck
+}
+
+func TestUpdateIssue_InvalidStatus(t *testing.T) {
+	ts := newTestServer(t)
+	issue := createIssue(t, ts, "p", "Invalid status")
+
+	resp := mustPatch(t, ts.URL+"/issues/"+issue.ID, toJSON(t, map[string]any{"status": "invalid"}))
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+}
+
+// --- Dependencies ---
+
+func TestAddDependency_Validation(t *testing.T) {
+	ts := newTestServer(t)
+	a := createIssue(t, ts, "p", "A")
+	b := createIssue(t, ts, "p", "B")
+
+	resp := mustPost(t, ts.URL+"/issues/"+a.ID+"/deps", "application/json",
+		toJSON(t, map[string]any{"to_id": b.ID, "dep_type": "invalid"}))
+	resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid type status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+
+	resp = mustPost(t, ts.URL+"/issues/"+a.ID+"/deps", "application/json",
+		toJSON(t, map[string]any{"to_id": b.ID, "dep_type": "blocks"}))
+	resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("first dependency status = %d, want %d", resp.StatusCode, http.StatusCreated)
+	}
+
+	resp = mustPost(t, ts.URL+"/issues/"+b.ID+"/deps", "application/json",
+		toJSON(t, map[string]any{"to_id": a.ID, "dep_type": "blocks"}))
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("cycle status = %d, want %d", resp.StatusCode, http.StatusConflict)
+	}
 }
 
 // --- Close / Reopen ---

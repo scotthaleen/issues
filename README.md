@@ -36,7 +36,7 @@ Go client-server architecture: `issues` CLI talks to the `issue-server` daemon o
 Cross-compile on the build machine, then copy the binary for your platform:
 
 ```sh
-# On the build machine (requires Go 1.25+)
+# On the build machine (requires Go 1.26.4+)
 git clone https://github.com/scotthaleen/issues.git && cd issues
 go-task release        # builds CLI + server for linux/darwin × amd64/arm64
 go-task release:cli    # builds CLI only

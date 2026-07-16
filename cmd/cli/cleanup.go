@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,13 @@ import (
 
 	"github.com/spf13/cobra"
 )
+
+type cleanupCandidate struct {
+	path   string
+	branch string
+	id     string
+	title  string
+}
 
 func cleanupCmd() *cobra.Command {
 	var (
@@ -54,14 +62,7 @@ func runCleanup(dryRun, force bool) error {
 		return nil
 	}
 
-	type candidate struct {
-		path   string
-		branch string
-		id     string
-		title  string
-	}
-
-	var candidates []candidate
+	var candidates []cleanupCandidate
 	var skipped []string
 
 	for _, wt := range worktrees {
@@ -111,7 +112,7 @@ func runCleanup(dryRun, force bool) error {
 			}
 		}
 
-		candidates = append(candidates, candidate{
+		candidates = append(candidates, cleanupCandidate{
 			path:   wt.path,
 			branch: wt.branch,
 			id:     issueID,
@@ -142,25 +143,7 @@ func runCleanup(dryRun, force bool) error {
 		return nil
 	}
 
-	// Execute cleanup.
-	removed := 0
-	for _, cand := range candidates {
-		fmt.Printf("  Cleaning %s (%s)...\n", cand.id, cand.title)
-
-		if err := gitRemoveWorktree(repoRoot, cand.path, force); err != nil {
-			fmt.Printf("    ! worktree: %s\n", err)
-		} else {
-			fmt.Printf("    ✓ removed worktree %s\n", cand.path)
-		}
-
-		if err := gitDeleteBranchFrom(repoRoot, cand.branch); err != nil {
-			fmt.Printf("    ! branch: %s\n", err)
-		} else {
-			fmt.Printf("    ✓ deleted branch %s\n", cand.branch)
-		}
-
-		removed++
-	}
+	removed, cleanupErr := executeCleanup(repoRoot, candidates, force, gitRemoveWorktree, gitDeleteBranchFrom)
 
 	if removed > 0 {
 		fmt.Printf("\nCleaned up %d worktree(s).\n", removed)
@@ -173,7 +156,40 @@ func runCleanup(dryRun, force bool) error {
 		}
 	}
 
+	if cleanupErr != nil {
+		return fmt.Errorf("cleanup incomplete: %w", cleanupErr)
+	}
 	return nil
+}
+
+func executeCleanup(
+	repoRoot string,
+	candidates []cleanupCandidate,
+	force bool,
+	removeWorktree func(string, string, bool) error,
+	deleteBranch func(string, string) error,
+) (int, error) {
+	removed := 0
+	var cleanupErrors []error
+	for _, cand := range candidates {
+		fmt.Printf("  Cleaning %s (%s)...\n", cand.id, cand.title)
+
+		if err := removeWorktree(repoRoot, cand.path, force); err != nil {
+			fmt.Printf("    ! worktree: %s\n", err)
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("removing worktree %s: %w", cand.path, err))
+			continue
+		}
+		fmt.Printf("    ✓ removed worktree %s\n", cand.path)
+		removed++
+
+		if err := deleteBranch(repoRoot, cand.branch); err != nil {
+			fmt.Printf("    ! branch: %s\n", err)
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("deleting branch %s: %w", cand.branch, err))
+			continue
+		}
+		fmt.Printf("    ✓ deleted branch %s\n", cand.branch)
+	}
+	return removed, errors.Join(cleanupErrors...)
 }
 
 // isBranchMerged checks if branch is merged into base using `git branch --merged`.

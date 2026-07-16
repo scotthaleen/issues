@@ -4,9 +4,10 @@ package ui
 
 import (
 	"fmt"
-	"github.com/scotthaleen/issues/internal/store"
 	"strings"
 	"time"
+
+	"github.com/scotthaleen/issues/internal/store"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -231,7 +232,8 @@ func FormatIssueDetail(issue *store.Issue) string {
 	var b strings.Builder
 
 	// Header line: status icon + ID + priority + type + status label
-	header := fmt.Sprintf("%s %s  %s  %s  %s",
+	header := fmt.Sprintf(
+		"%s %s  %s  %s  %s",
 		statusIcon(issue.Status),
 		idStyle.Render(issue.ID),
 		priorityLabel(issue.Priority),
@@ -319,13 +321,15 @@ func FormatComment(c store.Comment) string {
 	icon, label := commentTypeIcon(c.CommentType)
 	var header string
 	if label != "" {
-		header = fmt.Sprintf("%s %s  %s  %s",
+		header = fmt.Sprintf(
+			"%s %s  %s  %s",
 			icon, label,
 			lipgloss.NewStyle().Foreground(colorCyan).Render(author),
 			dimStyle.Render(relativeTime(c.CreatedAt)),
 		)
 	} else {
-		header = fmt.Sprintf("%s %s  %s",
+		header = fmt.Sprintf(
+			"%s %s  %s",
 			icon,
 			lipgloss.NewStyle().Foreground(colorCyan).Render(author),
 			dimStyle.Render(relativeTime(c.CreatedAt)),
@@ -366,7 +370,8 @@ func FormatCommentList(comments []store.Comment) string {
 
 // FormatCreated renders the "created" confirmation.
 func FormatCreated(issue *store.Issue) string {
-	return fmt.Sprintf("%s Created %s %s",
+	return fmt.Sprintf(
+		"%s Created %s %s",
 		lipgloss.NewStyle().Foreground(colorGreen).Render("✓"),
 		idStyle.Render(issue.ID),
 		dimStyle.Render(issue.Title),
@@ -375,7 +380,8 @@ func FormatCreated(issue *store.Issue) string {
 
 // FormatClosed renders the "closed" confirmation.
 func FormatClosed(issue *store.Issue) string {
-	return fmt.Sprintf("%s Closed %s %s",
+	return fmt.Sprintf(
+		"%s Closed %s %s",
 		lipgloss.NewStyle().Foreground(colorGreen).Render("✓"),
 		idStyle.Render(issue.ID),
 		dimStyle.Render(issue.Title),
@@ -384,7 +390,8 @@ func FormatClosed(issue *store.Issue) string {
 
 // FormatReopened renders the "reopened" confirmation.
 func FormatReopened(issue *store.Issue) string {
-	return fmt.Sprintf("%s Reopened %s %s",
+	return fmt.Sprintf(
+		"%s Reopened %s %s",
 		lipgloss.NewStyle().Foreground(colorBlue).Render("○"),
 		idStyle.Render(issue.ID),
 		dimStyle.Render(issue.Title),
@@ -393,7 +400,8 @@ func FormatReopened(issue *store.Issue) string {
 
 // FormatUpdated renders the "updated" confirmation.
 func FormatUpdated(issue *store.Issue) string {
-	return fmt.Sprintf("%s Updated %s %s %s",
+	return fmt.Sprintf(
+		"%s Updated %s %s %s",
 		lipgloss.NewStyle().Foreground(colorBlue).Render("~"),
 		idStyle.Render(issue.ID),
 		dimStyle.Render(issue.Title),
@@ -539,7 +547,8 @@ func FormatContext(current *store.Issue, handoff *store.Handoff, comments []stor
 
 // FormatCommentAdded renders the "comment added" confirmation.
 func FormatCommentAdded(issueID string, _ *store.Comment) string {
-	return fmt.Sprintf("%s Comment added to %s",
+	return fmt.Sprintf(
+		"%s Comment added to %s",
 		lipgloss.NewStyle().Foreground(colorGreen).Render(iconComment),
 		idStyle.Render(issueID),
 	)
@@ -681,7 +690,8 @@ func FormatStats(stats *store.ProjectStats, project string) string {
 	fmt.Fprintf(&b, "%s\n\n", headerStyle.Render(title+" Stats"))
 
 	// Status counts.
-	fmt.Fprintf(&b, "  %s %s   %s %s   %s %s   %s %s\n",
+	fmt.Fprintf(
+		&b, "  %s %s   %s %s   %s %s   %s %s\n",
 		labelStyle.Render("Open:"), valueStyle.Render(fmt.Sprintf("%d", stats.Open)),
 		labelStyle.Render("In Progress:"), valueStyle.Render(fmt.Sprintf("%d", stats.InProgress)),
 		labelStyle.Render("Closed:"), valueStyle.Render(fmt.Sprintf("%d", stats.Closed)),
@@ -689,7 +699,8 @@ func FormatStats(stats *store.ProjectStats, project string) string {
 	)
 
 	// Closed last 7 days.
-	fmt.Fprintf(&b, "  %s %s\n",
+	fmt.Fprintf(
+		&b, "  %s %s\n",
 		labelStyle.Render("Closed (7d):"), valueStyle.Render(fmt.Sprintf("%d", stats.ClosedLast7)),
 	)
 

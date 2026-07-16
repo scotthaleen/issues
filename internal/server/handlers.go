@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/scotthaleen/issues/internal/store"
-	"github.com/scotthaleen/issues/internal/versioninfo"
 	"log/slog"
 	"net/http"
+
+	"github.com/scotthaleen/issues/internal/store"
+	"github.com/scotthaleen/issues/internal/versioninfo"
 )
 
 // Handlers holds HTTP handler dependencies.
@@ -154,6 +155,10 @@ func (h *Handlers) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 
 	issue, err := h.store.UpdateIssue(r.Context(), id, params)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidStatus) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		writeError(w, http.StatusNotFound, fmt.Errorf("issue %s not found", id))
 		return
 	}
@@ -368,6 +373,14 @@ func (h *Handlers) AddDep(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.store.AddDependency(r.Context(), fromID, body.ToID, body.DepType); err != nil {
+		if errors.Is(err, store.ErrInvalidDependencyType) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if errors.Is(err, store.ErrDependencyCycle) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}

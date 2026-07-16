@@ -104,7 +104,9 @@ func runStart(issueID string, noWorktree bool) error {
 		// Issue already started — handle idempotently.
 		if dirExists {
 			// Worktree dir exists, ensure .issue file is there, update server.
-			ensureIssueFile(worktreeDir, issueID)
+			if err := ensureIssueFile(worktreeDir, issueID); err != nil {
+				return err
+			}
 			if _, err := c.StartIssue(issueID, branchName, worktreeDir); err != nil {
 				return fmt.Errorf("updating issue: %w", err)
 			}
@@ -124,7 +126,9 @@ func runStart(issueID string, noWorktree bool) error {
 		wtBranch := gitWorktreeBranch(worktreeDir)
 		if wtBranch == branchName {
 			// Valid worktree on the right branch — reclaim it.
-			ensureIssueFile(worktreeDir, issueID)
+			if err := ensureIssueFile(worktreeDir, issueID); err != nil {
+				return err
+			}
 			updated, err := c.StartIssue(issueID, branchName, worktreeDir)
 			if err != nil {
 				return fmt.Errorf("updating issue: %w", err)
@@ -154,7 +158,9 @@ func runStart(issueID string, noWorktree bool) error {
 	}
 
 	// Write .issue file.
-	ensureIssueFile(worktreeDir, issueID)
+	if err := ensureIssueFile(worktreeDir, issueID); err != nil {
+		return err
+	}
 
 	// Update issue on server.
 	updated, err := c.StartIssue(issueID, branchName, worktreeDir)
@@ -174,11 +180,27 @@ func runStart(issueID string, noWorktree bool) error {
 }
 
 // ensureIssueFile writes the .issue marker file if it doesn't already exist.
-func ensureIssueFile(worktreeDir, issueID string) {
+func ensureIssueFile(worktreeDir, issueID string) error {
 	issueFile := filepath.Join(worktreeDir, ".issue")
-	if _, err := os.Stat(issueFile); err != nil {
-		_ = os.WriteFile(issueFile, []byte(issueID+"\n"), 0o644)
+	if info, err := os.Stat(issueFile); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("issue marker %s is not a regular file", issueFile)
+		}
+		content, err := os.ReadFile(issueFile)
+		if err != nil {
+			return fmt.Errorf("reading issue marker %s: %w", issueFile, err)
+		}
+		if markerID := strings.TrimSpace(string(content)); markerID != issueID {
+			return fmt.Errorf("issue marker %s contains %q, want %q", issueFile, markerID, issueID)
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking issue marker %s: %w", issueFile, err)
 	}
+	if err := os.WriteFile(issueFile, []byte(issueID+"\n"), 0o644); err != nil {
+		return fmt.Errorf("writing issue marker %s: %w", issueFile, err)
+	}
+	return nil
 }
 
 // gitWorktreeBranch returns the branch checked out in a worktree dir,

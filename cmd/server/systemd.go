@@ -2,12 +2,13 @@ package main
 
 import (
 	"fmt"
-	"github.com/scotthaleen/issues/internal/config"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"text/template"
+
+	"github.com/scotthaleen/issues/internal/config"
 
 	"github.com/spf13/cobra"
 )

@@ -4,15 +4,16 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+
 	"github.com/scotthaleen/issues/internal/client"
 	"github.com/scotthaleen/issues/internal/config"
 	"github.com/scotthaleen/issues/internal/store"
 	"github.com/scotthaleen/issues/internal/ui"
 	"github.com/scotthaleen/issues/internal/versioninfo"
-	"os"
-	"os/exec"
-	"strconv"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"

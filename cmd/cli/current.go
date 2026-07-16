@@ -2,11 +2,12 @@ package main
 
 import (
 	"fmt"
-	"github.com/scotthaleen/issues/internal/ui"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/scotthaleen/issues/internal/ui"
 
 	"github.com/spf13/cobra"
 )

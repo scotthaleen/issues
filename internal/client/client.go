@@ -6,11 +6,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/scotthaleen/issues/internal/store"
 	"io"
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/scotthaleen/issues/internal/store"
 )
 
 // Client is an HTTP client for the issue tracker API.

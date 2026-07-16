@@ -20,7 +20,7 @@ Options:
 
 ## Decision
 
-Use Go 1.25 `tool` directives in go.mod for all dev tools. The Taskfile
+Use Go 1.26.4 `tool` directives in go.mod for all dev tools. The Taskfile
 invokes them via `go tool golangci-lint` and `go tool gofumpt`.
 
 Current tools:
@@ -35,5 +35,5 @@ Current tools:
   commands.
 - **Larger go.sum**: Tool dependencies are included in the module graph.
   This is cosmetic — it doesn't affect binary size.
-- **Go 1.24+ required**: Anyone building the project needs Go 1.24+.
-  We target 1.25, so this is already a requirement.
+- **Go 1.26.4+ required**: Anyone building the project needs Go 1.26.4 or
+  automatic toolchain selection enabled.

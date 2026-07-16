@@ -335,6 +335,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
           "404": {
             "$ref": "#/components/responses/Error"
           }
@@ -543,7 +546,7 @@
                   "body": {
                     "type": "string"
                   },
-                  "type": {
+                  "comment_type": {
                     "type": "string"
                   }
                 }
@@ -795,8 +798,9 @@
                   "to_id": {
                     "type": "string"
                   },
-                  "type": {
-                    "type": "string"
+                  "dep_type": {
+                    "type": "string",
+                    "enum": ["blocks", "discovered-from", "related"]
                   }
                 }
               }
@@ -806,6 +810,12 @@
         "responses": {
           "201": {
             "description": "Dependency added"
+          },
+          "400": {
+            "description": "Invalid dependency type"
+          },
+          "409": {
+            "description": "Dependency would create a cycle"
           }
         }
       }
@@ -1013,7 +1023,8 @@
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "enum": ["open", "in_progress", "closed"]
           },
           "priority": {
             "type": "integer"

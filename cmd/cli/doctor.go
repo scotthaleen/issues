@@ -2,15 +2,16 @@ package main
 
 import (
 	"fmt"
-	"github.com/scotthaleen/issues/internal/client"
-	"github.com/scotthaleen/issues/internal/config"
-	"github.com/scotthaleen/issues/internal/store"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/scotthaleen/issues/internal/client"
+	"github.com/scotthaleen/issues/internal/config"
+	"github.com/scotthaleen/issues/internal/store"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"

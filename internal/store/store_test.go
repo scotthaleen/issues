@@ -3,11 +3,15 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"github.com/scotthaleen/issues/internal/store"
+	"path/filepath"
 	"testing"
 
+	"github.com/scotthaleen/issues/internal/store"
+
 	"github.com/pressly/goose/v3"
+	"github.com/scotthaleen/go-app"
 	_ "modernc.org/sqlite"
 )
 
@@ -33,6 +37,129 @@ func newTestStore(t *testing.T) *store.Store {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestDatabaseLifecycle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "nested", "issues.db")
+
+	database, err := store.NewDatabase(dbPath)
+	if err != nil {
+		t.Fatalf("NewDatabase() error = %v", err)
+	}
+	issueStore := store.New()
+	a := app.New(
+		context.Background(),
+		app.WithSignalHandling(false),
+		app.WithSequentialStartup(app.Registered(database), app.Registered(issueStore)),
+	)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	firstApp := a
+	t.Cleanup(func() { _ = firstApp.Close(context.Background()) })
+
+	created := mustCreate(t, issueStore, store.CreateIssueParams{Project: "test", Title: "persisted"})
+	if created.ID == "" {
+		t.Fatal("created issue has empty ID")
+	}
+	if err := a.Close(context.Background()); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if database.DB() != nil {
+		t.Fatal("database remains available after Close")
+	}
+	if issueStore.DB() != nil {
+		t.Fatal("issue store retains database after Close")
+	}
+
+	database, err = store.NewDatabase(dbPath)
+	if err != nil {
+		t.Fatalf("second NewDatabase() error = %v", err)
+	}
+	issueStore = store.New()
+	a = app.New(
+		context.Background(),
+		app.WithSignalHandling(false),
+		app.WithSequentialStartup(app.Registered(database), app.Registered(issueStore)),
+	)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("second Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	got, err := issueStore.GetIssue(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("GetIssue() after restart error = %v", err)
+	}
+	if got.Title != created.Title {
+		t.Fatalf("GetIssue() title = %q, want %q", got.Title, created.Title)
+	}
+}
+
+func TestMigrationNormalizesLifecycleMetadata(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "issues.db"))
+	if err != nil {
+		t.Fatalf("opening database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	goose.SetBaseFS(nil)
+	if err := goose.SetDialect("sqlite3"); err != nil {
+		t.Fatalf("setting goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 6); err != nil {
+		t.Fatalf("migrating to version 6: %v", err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO issues (id, project, title, status, close_reason, branch, worktree, updated_at, closed_at)
+		VALUES
+			('p-1', 'p', 'Open', 'open', 'stale', 'stale-open', '/tmp/open', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			('p-2', 'p', 'Progress', 'in_progress', 'stale', 'active', '/tmp/active', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z'),
+			('p-3', 'p', 'Closed', 'closed', 'done', 'stale-closed', '/tmp/closed', '2026-01-03T00:00:00Z', NULL)
+	`)
+	if err != nil {
+		t.Fatalf("inserting legacy lifecycle rows: %v", err)
+	}
+	if err := goose.Up(db, "migrations"); err != nil {
+		t.Fatalf("migrating legacy database: %v", err)
+	}
+
+	type lifecycle struct {
+		status      string
+		closeReason *string
+		branch      *string
+		worktree    *string
+		closedAt    *string
+	}
+	rows, err := db.Query(`SELECT status, close_reason, branch, worktree, closed_at FROM issues ORDER BY id`)
+	if err != nil {
+		t.Fatalf("querying normalized rows: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var got []lifecycle
+	for rows.Next() {
+		var item lifecycle
+		if err := rows.Scan(&item.status, &item.closeReason, &item.branch, &item.worktree, &item.closedAt); err != nil {
+			t.Fatalf("scanning normalized row: %v", err)
+		}
+		got = append(got, item)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterating normalized rows: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("normalized row count = %d, want 3", len(got))
+	}
+	if got[0].closeReason != nil || got[0].branch != nil || got[0].worktree != nil || got[0].closedAt != nil {
+		t.Fatalf("open lifecycle metadata not cleared: %+v", got[0])
+	}
+	if got[1].closeReason != nil || got[1].closedAt != nil || got[1].branch == nil || got[1].worktree == nil {
+		t.Fatalf("in-progress lifecycle metadata invalid: %+v", got[1])
+	}
+	if got[2].closeReason == nil || got[2].branch != nil || got[2].worktree != nil ||
+		got[2].closedAt == nil || *got[2].closedAt != "2026-01-03T00:00:00Z" {
+		t.Fatalf("closed lifecycle metadata invalid: %+v", got[2])
+	}
+}
 
 // mustCreate is a test helper that creates an issue and fails the test on error.
 func mustCreate(t *testing.T, s *store.Store, p store.CreateIssueParams) *store.Issue {
@@ -323,6 +450,80 @@ func TestUpdateIssue_NoFields(t *testing.T) {
 	}
 }
 
+func TestUpdateIssue_StatusMaintainsLifecycle(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	created := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Lifecycle"})
+	open, err := s.UpdateIssue(ctx, created.ID, store.UpdateIssueParams{
+		Branch:   ptr("must-not-attach"),
+		Worktree: ptr("must-not-attach"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateIssue(open branch/worktree): %v", err)
+	}
+	if open.Branch != nil || open.Worktree != nil {
+		t.Fatalf("open issue accepted branch/worktree: %v %v", open.Branch, open.Worktree)
+	}
+	mustUpdate(t, s, created.ID, store.UpdateIssueParams{
+		Status:   ptr("in_progress"),
+		Branch:   ptr("issues/p-1"),
+		Worktree: ptr("/tmp/p-1"),
+	})
+
+	closed, err := s.UpdateIssue(ctx, created.ID, store.UpdateIssueParams{
+		Status:      ptr("closed"),
+		CloseReason: ptr("done"),
+		Branch:      ptr("must-not-survive"),
+		Worktree:    ptr("must-not-survive"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateIssue(status=closed): %v", err)
+	}
+	if closed.ClosedAt == nil || closed.CloseReason == nil || *closed.CloseReason != "done" {
+		t.Fatalf("closed metadata = closed_at %v, reason %v", closed.ClosedAt, closed.CloseReason)
+	}
+	if closed.Branch != nil || closed.Worktree != nil {
+		t.Fatalf("closed issue retained branch/worktree: %v %v", closed.Branch, closed.Worktree)
+	}
+
+	resumed, err := s.UpdateIssue(ctx, created.ID, store.UpdateIssueParams{
+		Status:   ptr("in_progress"),
+		Branch:   ptr("issues/resumed"),
+		Worktree: ptr("/tmp/resumed"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateIssue(closed to in_progress): %v", err)
+	}
+	if resumed.Branch == nil || *resumed.Branch != "issues/resumed" ||
+		resumed.Worktree == nil || *resumed.Worktree != "/tmp/resumed" {
+		t.Fatalf("resumed issue branch/worktree = %v %v", resumed.Branch, resumed.Worktree)
+	}
+	mustClose(t, s, created.ID, "done again")
+
+	reopened, err := s.UpdateIssue(ctx, created.ID, store.UpdateIssueParams{
+		Status:      ptr("open"),
+		CloseReason: ptr("must-not-survive"),
+		Branch:      ptr("must-not-survive"),
+		Worktree:    ptr("must-not-survive"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateIssue(status=open): %v", err)
+	}
+	if reopened.ClosedAt != nil || reopened.CloseReason != nil || reopened.Branch != nil || reopened.Worktree != nil {
+		t.Fatalf("reopened issue retained lifecycle metadata: %+v", reopened)
+	}
+}
+
+func TestUpdateIssue_InvalidStatus(t *testing.T) {
+	s := newTestStore(t)
+	created := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Invalid"})
+
+	_, err := s.UpdateIssue(context.Background(), created.ID, store.UpdateIssueParams{Status: ptr("invalid")})
+	if !errors.Is(err, store.ErrInvalidStatus) {
+		t.Fatalf("UpdateIssue() error = %v, want ErrInvalidStatus", err)
+	}
+}
+
 // --- Close / Reopen ---
 
 func TestCloseIssue(t *testing.T) {
@@ -350,6 +551,7 @@ func TestCloseIssue_ClearsBranchAndWorktree(t *testing.T) {
 
 	created := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Has branch"})
 	mustUpdate(t, s, created.ID, store.UpdateIssueParams{
+		Status:   ptr("in_progress"),
 		Branch:   ptr("feature/test"),
 		Worktree: ptr("/tmp/wt"),
 	})
@@ -929,6 +1131,84 @@ func TestDeleteIssue_ExcludedFromReady(t *testing.T) {
 	}
 }
 
+func TestDeletedIssueCannotBeMutated(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	updatedIssue := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Original"})
+	if _, err := s.DeleteIssue(ctx, updatedIssue.ID); err != nil {
+		t.Fatalf("DeleteIssue(update target): %v", err)
+	}
+	if _, err := s.UpdateIssue(ctx, updatedIssue.ID, store.UpdateIssueParams{Title: ptr("Changed")}); err == nil {
+		t.Fatal("UpdateIssue() error = nil for deleted issue")
+	}
+	var title string
+	if err := s.DB().QueryRowContext(ctx, "SELECT title FROM issues WHERE id = ?", updatedIssue.ID).Scan(&title); err != nil {
+		t.Fatalf("querying deleted update target: %v", err)
+	}
+	if title != "Original" {
+		t.Fatalf("deleted issue title = %q, want Original", title)
+	}
+
+	closedIssue := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Close target"})
+	if _, err := s.DeleteIssue(ctx, closedIssue.ID); err != nil {
+		t.Fatalf("DeleteIssue(close target): %v", err)
+	}
+	if _, err := s.CloseIssue(ctx, closedIssue.ID, "changed"); err == nil {
+		t.Fatal("CloseIssue() error = nil for deleted issue")
+	}
+	var status string
+	if err := s.DB().QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", closedIssue.ID).Scan(&status); err != nil {
+		t.Fatalf("querying deleted close target: %v", err)
+	}
+	if status != "open" {
+		t.Fatalf("deleted close target status = %q, want open", status)
+	}
+
+	reopenedIssue := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Reopen target"})
+	mustClose(t, s, reopenedIssue.ID, "done")
+	if _, err := s.DeleteIssue(ctx, reopenedIssue.ID); err != nil {
+		t.Fatalf("DeleteIssue(reopen target): %v", err)
+	}
+	if _, err := s.ReopenIssue(ctx, reopenedIssue.ID); err == nil {
+		t.Fatal("ReopenIssue() error = nil for deleted issue")
+	}
+	if err := s.DB().QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", reopenedIssue.ID).Scan(&status); err != nil {
+		t.Fatalf("querying deleted reopen target: %v", err)
+	}
+	if status != "closed" {
+		t.Fatalf("deleted reopen target status = %q, want closed", status)
+	}
+}
+
+func TestDeletedBlockerDoesNotBlockReadyIssue(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	dependent := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Dependent"})
+	blocker := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "Blocker"})
+	if err := s.AddDependency(ctx, dependent.ID, blocker.ID, "blocks"); err != nil {
+		t.Fatalf("AddDependency: %v", err)
+	}
+	blocked, err := s.HasUnresolvedBlockers(ctx, dependent.ID)
+	if err != nil || !blocked {
+		t.Fatalf("HasUnresolvedBlockers() = %v, %v, want true, nil", blocked, err)
+	}
+	if _, err := s.DeleteIssue(ctx, blocker.ID); err != nil {
+		t.Fatalf("DeleteIssue(blocker): %v", err)
+	}
+	blocked, err = s.HasUnresolvedBlockers(ctx, dependent.ID)
+	if err != nil || blocked {
+		t.Fatalf("HasUnresolvedBlockers() = %v, %v, want false, nil", blocked, err)
+	}
+	ready, err := s.ListReadyIssues(ctx, "p")
+	if err != nil {
+		t.Fatalf("ListReadyIssues: %v", err)
+	}
+	if len(ready) != 1 || ready[0].ID != dependent.ID {
+		t.Fatalf("ready issues = %+v, want only %s", ready, dependent.ID)
+	}
+}
+
 func TestDeleteIssue_ExcludedFromCount(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
@@ -946,6 +1226,48 @@ func TestDeleteIssue_ExcludedFromCount(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected count=1, got %d", count)
+	}
+}
+
+// --- Dependencies ---
+
+func TestAddDependency_ValidatesType(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	from := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "From"})
+	to := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "To"})
+
+	err := s.AddDependency(ctx, from.ID, to.ID, "unknown")
+	if !errors.Is(err, store.ErrInvalidDependencyType) {
+		t.Fatalf("AddDependency() error = %v, want ErrInvalidDependencyType", err)
+	}
+}
+
+func TestAddDependency_RejectsCycles(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	a := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "A"})
+	b := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "B"})
+	c := mustCreate(t, s, store.CreateIssueParams{Project: "p", Title: "C"})
+
+	if err := s.AddDependency(ctx, a.ID, a.ID, "blocks"); !errors.Is(err, store.ErrDependencyCycle) {
+		t.Fatalf("self dependency error = %v, want ErrDependencyCycle", err)
+	}
+	if err := s.AddDependency(ctx, a.ID, b.ID, "blocks"); err != nil {
+		t.Fatalf("AddDependency(A, B): %v", err)
+	}
+	if err := s.AddDependency(ctx, b.ID, c.ID, "blocks"); err != nil {
+		t.Fatalf("AddDependency(B, C): %v", err)
+	}
+	if err := s.AddDependency(ctx, c.ID, a.ID, "blocks"); !errors.Is(err, store.ErrDependencyCycle) {
+		t.Fatalf("transitive cycle error = %v, want ErrDependencyCycle", err)
+	}
+
+	if err := s.AddDependency(ctx, c.ID, a.ID, "related"); err != nil {
+		t.Fatalf("non-blocking cycle AddDependency() error = %v", err)
+	}
+	if err := s.AddDependency(ctx, a.ID, b.ID, "blocks"); err != nil {
+		t.Fatalf("duplicate AddDependency() error = %v", err)
 	}
 }
 
