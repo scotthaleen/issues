@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+
 	"github.com/scotthaleen/issues/internal/store"
 	"github.com/scotthaleen/issues/internal/ui"
 

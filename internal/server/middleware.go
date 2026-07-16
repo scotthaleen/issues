@@ -1,32 +1,21 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"time"
+
+	toolbeltlogging "github.com/scotthaleen/go-toolbelt/logging"
 )
-
-type contextKey string
-
-const requestIDKey contextKey = "request_id"
-
-// RequestID returns the request ID from context, or empty string if not set.
-func RequestID(ctx context.Context) string {
-	if id, ok := ctx.Value(requestIDKey).(string); ok {
-		return id
-	}
-	return ""
-}
 
 // withRequestID generates a request ID and adds it to the context and response headers.
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := generateID()
-		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		ctx := toolbeltlogging.WithRequestID(r.Context(), id)
 		w.Header().Set("X-Request-ID", id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -39,12 +28,13 @@ func withLogging(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
 
-		slog.Info("request",
+		slog.InfoContext(
+			r.Context(),
+			"request",
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", sw.status,
 			"duration", time.Since(start).String(),
-			"request_id", RequestID(r.Context()),
 		)
 	})
 }

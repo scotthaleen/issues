@@ -720,63 +720,40 @@ thin: Cobra + net/http client + git commands. No shared binary — different
 deployment targets (server goes on your infra box, CLI goes on every dev
 machine).
 
-### Component DI (context-based generics)
+### Component DI and Lifecycle
 
-Same pattern as an existing Go service. Proven across 12+ components.
+The daemon uses the public `github.com/scotthaleen/go-app` lifecycle manager and
+typed app-scoped registry.
 
 ```go
-// Register a value into context by type
-ctx = component.Register[*Store](ctx, store)
-
-// Retrieve (zero-value if missing)
-store := component.Get[*Store](ctx)
-
-// Retrieve (fatal if missing)
-store := component.MustGet[*Store](ctx)
+database := app.MustGet[*sqlite.Store](ctx)
 ```
 
-### Component Lifecycle
-
-Each component implements the `Provider` interface. Startup is sequential
-via `Started()` channels. Shutdown is reverse order.
+Each component implements `app.Provider`. An `OnStart` callback returning nil
+means initialization succeeded. Startup topology is explicit and shutdown is
+reverse order.
 
 ```go
-type Server struct {
-    starting chan struct{}
-    srv      *http.Server
-}
-
-func (s *Server) Component() *component.Component {
-    return component.New(
-        component.WithName("http-server"),
-        component.WithStarted(s.Starting),
-        component.WithOnStart(s.Start),
-        component.WithOnStop(s.Stop),
+func (s *Store) Component() *app.Component {
+    return app.NewComponent(
+        app.WithName("issue store"),
+        app.WithOnStart(s.Start),
+        app.WithOnStop(s.Stop),
     )
-}
-
-func (s *Server) Start(ctx context.Context) error {
-    store := component.MustGet[*Store](ctx)
-    s.srv = &http.Server{Addr: ":4747", Handler: s.routes(store)}
-    go s.srv.ListenAndServe()
-    close(s.starting)
-    return nil
-}
-
-func (s *Server) Stop(ctx context.Context) error {
-    return s.srv.Shutdown(ctx)
 }
 ```
 
 ### App Orchestrator (functional options)
 
 ```go
-a := app.New(ctx, []app.Option{
-    app.WithDependency[*config.Config](cfg),
-    app.WithRegisteredComponent[*store.Store](db),
-    app.WithRegisteredComponent[*server.Server](srv),
-})
-a.Run(verbosity)
+a := app.New(context.Background(),
+    app.WithSequentialStartup(
+        app.Registered(database),
+        app.Registered(issueStore),
+        app.Managed(httpServer),
+    ),
+)
+return a.Run()
 ```
 
 For this tool, probably only 2-3 components: Store, Server, maybe a
@@ -784,34 +761,20 @@ background pruner. But the pattern scales if we add more later.
 
 ### Graceful Shutdown
 
-Signal handling (SIGINT/SIGTERM) triggers context cancellation. Each
-component gets a shutdown timeout (60s default). Shutdown is reverse
-startup order: HTTP server drains connections first, then store closes.
-
-```go
-ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-defer cancel()
-```
-
-This is stdlib. The app orchestrator listens on `ctx.Done()` and
-calls each component's `Stop()` in reverse order.
+`go-app` handles SIGINT and SIGTERM. Shutdown is reverse startup order: the
+toolbelt HTTP server drains connections, the issue-store facade releases its
+database reference, and toolbelt SQLite closes the connection pool.
 
 ### SQLite: modernc.org/sqlite (pure Go)
 
 ```go
-import (
-    "database/sql"
-    _ "modernc.org/sqlite"
-)
-
-db, _ := sql.Open("sqlite", dbPath)
-db.Exec("PRAGMA journal_mode=WAL")
-db.Exec("PRAGMA foreign_keys=ON")
-db.Exec("PRAGMA busy_timeout=5000")
+database, err := store.NewDatabase(dbPath)
 ```
 
-Same driver used by an existing Go service. Pure Go, CGO_ENABLED=0, static binary.
-WAL mode is essential for concurrent reads during writes.
+The toolbelt component owns the pure-Go `modernc.org/sqlite` connection pool.
+The application encodes per-connection pragmas in the DSN and supplies embedded,
+versioned Goose migrations. WAL mode is essential for concurrent reads during
+writes.
 
 ### HTTP server: net/http stdlib
 
@@ -920,10 +883,7 @@ issue/                              # Standalone Go module
 │   └── cli/
 │       └── main.go                 # Cobra: i list, i start, etc.
 ├── internal/
-│   ├── app/                        # App orchestrator (functional options)
-│   ├── component/                  # Component DI (Register/Get/MustGet)
 │   ├── config/                     # Viper config loading
-│   ├── logging/                    # slog + tint setup
 │   ├── server/                     # HTTP handlers, middleware, routes
 │   ├── store/                      # SQLite queries + goose migrations
 │   │   └── migrations/             # Embedded SQL files
@@ -935,8 +895,8 @@ issue/                              # Standalone Go module
 
 Things that worked well and should be carried over:
 
-1. **Component DI with generics** — clean, typesafe, no reflection.
-2. **Sequential startup with `Started()` channels** — no race conditions.
+1. **Typed app registry** — clean, typesafe, no reflection.
+2. **Explicit sequential startup** — initialization completes before dependents start.
 3. **Embedded migrations** — binary is self-contained, no external files.
 4. **Structured logging with auto-detect** — JSON for machines, color for humans.
 5. **Viper config with env override** — flexible without being complex.

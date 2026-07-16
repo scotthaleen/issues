@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/scotthaleen/issues/internal/store"
-	"github.com/scotthaleen/issues/internal/versioninfo"
 	"log/slog"
 	"net/http"
+
+	"github.com/scotthaleen/issues/internal/store"
+	"github.com/scotthaleen/issues/internal/versioninfo"
 )
 
 // Handlers holds HTTP handler dependencies.

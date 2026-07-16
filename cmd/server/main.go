@@ -4,16 +4,18 @@ package main
 import (
 	"context"
 	"fmt"
-	"github.com/scotthaleen/issues/internal/app"
+	"log/slog"
+	"os"
+	"time"
+
 	"github.com/scotthaleen/issues/internal/config"
-	"github.com/scotthaleen/issues/internal/logging"
 	"github.com/scotthaleen/issues/internal/server"
 	"github.com/scotthaleen/issues/internal/store"
 	"github.com/scotthaleen/issues/internal/versioninfo"
-	"os"
-	"os/signal"
-	"syscall"
 
+	"github.com/scotthaleen/go-app"
+	"github.com/scotthaleen/go-toolbelt/httpserver"
+	toolbeltlogging "github.com/scotthaleen/go-toolbelt/logging"
 	"github.com/spf13/cobra"
 )
 
@@ -50,27 +52,57 @@ func main() {
 }
 
 func runStart(_ *cobra.Command, _ []string) error {
-	logging.Setup(verbosity)
+	logger, err := toolbeltlogging.Setup(toolbeltlogging.Config{
+		Verbosity: verbosity,
+		Output:    os.Stderr,
+		Format:    toolbeltlogging.FormatAuto,
+	})
+	if err != nil {
+		return fmt.Errorf("setting up logging: %w", err)
+	}
 
 	cfg, err := config.LoadServer()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-
-	st := store.New()
-	srv := server.New(server.Config{
-		Port:  cfg.Port,
-		Token: cfg.Token,
-	})
-
-	a := app.New(ctx,
-		app.WithDependency(&store.Config{DBPath: cfg.DB}),
-		app.WithRegisteredComponent[*store.Store](st),
-		app.WithComponent(srv),
-	)
-
+	a, _, err := newServerApp(cfg, logger)
+	if err != nil {
+		return err
+	}
 	return a.Run()
+}
+
+func newServerApp(
+	cfg *config.ServerConfig,
+	logger *slog.Logger,
+	httpOptions ...httpserver.Option,
+) (*app.App, *httpserver.Server, error) {
+	database, err := store.NewDatabase(cfg.DB)
+	if err != nil {
+		return nil, nil, fmt.Errorf("configuring database: %w", err)
+	}
+	st := store.New()
+	handler := server.NewRouter(st, server.Config{Token: cfg.Token})
+	httpOptions = append(httpOptions, httpserver.WithLogger(logger))
+	srv := httpserver.New(httpserver.Config{
+		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}, handler, httpOptions...)
+
+	a := app.New(
+		context.Background(),
+		app.WithLogger(logger),
+		app.WithStartTimeout(60*time.Second),
+		app.WithStopTimeout(30*time.Second),
+		app.WithSequentialStartup(
+			app.Registered(database),
+			app.Registered(st),
+			app.Managed(srv),
+		),
+	)
+	return a, srv, nil
 }

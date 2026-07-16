@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/scotthaleen/issues/internal/store"
+	"path/filepath"
 	"testing"
 
+	"github.com/scotthaleen/issues/internal/store"
+
 	"github.com/pressly/goose/v3"
+	"github.com/scotthaleen/go-app"
 	_ "modernc.org/sqlite"
 )
 
@@ -33,6 +36,63 @@ func newTestStore(t *testing.T) *store.Store {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestDatabaseLifecycle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "nested", "issues.db")
+
+	database, err := store.NewDatabase(dbPath)
+	if err != nil {
+		t.Fatalf("NewDatabase() error = %v", err)
+	}
+	issueStore := store.New()
+	a := app.New(
+		context.Background(),
+		app.WithSignalHandling(false),
+		app.WithSequentialStartup(app.Registered(database), app.Registered(issueStore)),
+	)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	firstApp := a
+	t.Cleanup(func() { _ = firstApp.Close(context.Background()) })
+
+	created := mustCreate(t, issueStore, store.CreateIssueParams{Project: "test", Title: "persisted"})
+	if created.ID == "" {
+		t.Fatal("created issue has empty ID")
+	}
+	if err := a.Close(context.Background()); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if database.DB() != nil {
+		t.Fatal("database remains available after Close")
+	}
+	if issueStore.DB() != nil {
+		t.Fatal("issue store retains database after Close")
+	}
+
+	database, err = store.NewDatabase(dbPath)
+	if err != nil {
+		t.Fatalf("second NewDatabase() error = %v", err)
+	}
+	issueStore = store.New()
+	a = app.New(
+		context.Background(),
+		app.WithSignalHandling(false),
+		app.WithSequentialStartup(app.Registered(database), app.Registered(issueStore)),
+	)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("second Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	got, err := issueStore.GetIssue(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("GetIssue() after restart error = %v", err)
+	}
+	if got.Title != created.Title {
+		t.Fatalf("GetIssue() title = %q, want %q", got.Title, created.Title)
+	}
+}
 
 // mustCreate is a test helper that creates an issue and fails the test on error.
 func mustCreate(t *testing.T, s *store.Store, p store.CreateIssueParams) *store.Issue {

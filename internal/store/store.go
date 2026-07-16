@@ -6,8 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
-	"github.com/scotthaleen/issues/internal/component"
 	"log/slog"
 	"net/url"
 	"os"
@@ -17,7 +17,8 @@ import (
 	"time"
 
 	"github.com/pressly/goose/v3"
-	_ "modernc.org/sqlite" // SQLite driver
+	"github.com/scotthaleen/go-app"
+	toolbeltsqlite "github.com/scotthaleen/go-toolbelt/sqlite"
 )
 
 //go:embed migrations/*.sql
@@ -25,50 +26,55 @@ var migrations embed.FS
 
 // Store wraps a SQLite database connection.
 type Store struct {
-	db      *sql.DB
-	started chan struct{}
+	db *sql.DB
 }
 
-// New creates a new Store. Call Component().Start() to open the database.
+// New creates an issue store. Its component binds the database managed by the
+// registered toolbelt SQLite component.
 func New() *Store {
-	return &Store{
-		started: make(chan struct{}),
-	}
+	return &Store{}
 }
 
 // NewWithDB creates a Store with a pre-opened database connection.
 // Intended for testing with in-memory databases.
 func NewWithDB(db *sql.DB) *Store {
-	s := &Store{
-		db:      db,
-		started: make(chan struct{}),
-	}
-	close(s.started)
-	return s
+	return &Store{db: db}
 }
 
 // Component returns the lifecycle component for the store.
-func (s *Store) Component() *component.Component {
-	return component.New(
-		component.WithName("store"),
-		component.WithStarted(s.started),
-		component.WithOnStart(s.start),
-		component.WithOnStop(s.stop),
+func (s *Store) Component() *app.Component {
+	return app.NewComponent(
+		app.WithName("issue store"),
+		app.WithOnStart(s.start),
+		app.WithOnStop(s.stop),
 	)
 }
 
 func (s *Store) start(ctx context.Context) error {
-	cfg := component.MustGet[*Config](ctx)
+	database := app.MustGet[*toolbeltsqlite.Store](ctx)
+	if database.DB() == nil {
+		return errors.New("sqlite database is not started")
+	}
+	s.db = database.DB()
+	slog.InfoContext(ctx, "issue store started")
+	return nil
+}
 
-	// Ensure the directory exists.
-	dir := filepath.Dir(cfg.DBPath)
+func (s *Store) stop(_ context.Context) error {
+	s.db = nil
+	return nil
+}
+
+// NewDatabase creates the toolbelt SQLite component configured with the
+// application's connection policy and embedded Goose migrations.
+func NewDatabase(dbPath string) (*toolbeltsqlite.Store, error) {
+	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("creating db directory: %w", err)
+		return nil, fmt.Errorf("creating db directory: %w", err)
 	}
 
-	// Encode pragmas in the DSN so they apply to every connection in the pool,
-	// not just the first one (pragmas are per-connection in SQLite).
-	dsn := cfg.DBPath + "?" + url.Values{
+	// Pragmas are encoded in the DSN because they apply per connection.
+	dsn := dbPath + "?" + url.Values{
 		"_pragma": []string{
 			"journal_mode(WAL)",
 			"foreign_keys(ON)",
@@ -76,36 +82,21 @@ func (s *Store) start(ctx context.Context) error {
 		},
 	}.Encode()
 
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
-	}
+	return toolbeltsqlite.New(toolbeltsqlite.Config{
+		DSN:          dsn,
+		MaxOpenConns: 1,
+		MaxIdleConns: 1,
+		Migrate:      migrate,
+	}), nil
+}
 
-	// SQLite supports only one concurrent writer. Limit the pool to one
-	// connection to avoid SQLITE_BUSY contention and ensure pragmas,
-	// transactions, and reads-after-writes are consistent.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	s.db = db
-
-	// Run migrations.
+func migrate(ctx context.Context, db *sql.DB) error {
 	goose.SetBaseFS(migrations)
 	if err := goose.SetDialect("sqlite3"); err != nil {
 		return fmt.Errorf("setting goose dialect: %w", err)
 	}
 	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
 		return fmt.Errorf("running migrations: %w", err)
-	}
-
-	slog.Info("store started", "db", cfg.DBPath)
-	return nil
-}
-
-func (s *Store) stop(_ context.Context) error {
-	if s.db != nil {
-		slog.Info("store stopping")
-		return s.db.Close()
 	}
 	return nil
 }
@@ -114,11 +105,6 @@ func (s *Store) stop(_ context.Context) error {
 // convenience methods don't cover the use case.
 func (s *Store) DB() *sql.DB {
 	return s.db
-}
-
-// Config holds store-specific configuration.
-type Config struct {
-	DBPath string
 }
 
 // --- Issue types ---
@@ -237,7 +223,8 @@ func (s *Store) CreateIssue(ctx context.Context, p CreateIssueParams) (*Issue, e
 
 	// Get and increment the sequence for this project.
 	var seq int
-	err = tx.QueryRowContext(ctx,
+	err = tx.QueryRowContext(
+		ctx,
 		`INSERT INTO sequences (project, next_id) VALUES (?, 2)
 		 ON CONFLICT(project) DO UPDATE SET next_id = next_id + 1
 		 RETURNING next_id - 1`,
@@ -259,7 +246,8 @@ func (s *Store) CreateIssue(ctx context.Context, p CreateIssueParams) (*Issue, e
 		issueType = *p.IssueType
 	}
 
-	_, err = tx.ExecContext(ctx,
+	_, err = tx.ExecContext(
+		ctx,
 		`INSERT INTO issues (id, project, title, description, status, priority, issue_type, owner, parent_id, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
 		id, p.Project, p.Title, p.Description, priority, issueType, p.Owner, p.ParentID, now, now,
@@ -278,7 +266,8 @@ func (s *Store) CreateIssue(ctx context.Context, p CreateIssueParams) (*Issue, e
 // GetIssue retrieves an issue by ID.
 func (s *Store) GetIssue(ctx context.Context, id string) (*Issue, error) {
 	issue := &Issue{}
-	err := s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(
+		ctx,
 		`SELECT id, project, title, description, status, priority, issue_type,
 		        owner, close_reason, branch, worktree, created_at, updated_at, closed_at, parent_id, deleted_at
 		 FROM issues WHERE id = ? AND deleted_at IS NULL`, id,
@@ -467,7 +456,8 @@ func (s *Store) UpdateIssue(ctx context.Context, id string, p UpdateIssueParams)
 // CloseIssue closes an issue with an optional reason.
 func (s *Store) CloseIssue(ctx context.Context, id, reason string) (*Issue, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`UPDATE issues SET status = 'closed', close_reason = ?, closed_at = ?,
 		 branch = NULL, worktree = NULL, updated_at = ?
 		 WHERE id = ?`,
@@ -489,7 +479,8 @@ func (s *Store) CloseIssue(ctx context.Context, id, reason string) (*Issue, erro
 // ReopenIssue reopens a closed issue.
 func (s *Store) ReopenIssue(ctx context.Context, id string) (*Issue, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`UPDATE issues SET status = 'open', close_reason = NULL, closed_at = NULL,
 		 updated_at = ? WHERE id = ?`,
 		now, id,
@@ -514,7 +505,8 @@ func (s *Store) AddComment(ctx context.Context, issueID, body, author, commentTy
 	if commentType == "" {
 		commentType = "comment"
 	}
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`INSERT INTO comments (issue_id, body, author, comment_type) VALUES (?, ?, ?, ?)`,
 		issueID, body, author, commentType,
 	)
@@ -527,7 +519,8 @@ func (s *Store) AddComment(ctx context.Context, issueID, body, author, commentTy
 	}
 
 	comment := &Comment{}
-	err = s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(
+		ctx,
 		`SELECT id, issue_id, body, author, comment_type, created_at FROM comments WHERE id = ?`,
 		commentID,
 	).Scan(&comment.ID, &comment.IssueID, &comment.Body, &comment.Author, &comment.CommentType, &comment.CreatedAt)
@@ -539,7 +532,8 @@ func (s *Store) AddComment(ctx context.Context, issueID, body, author, commentTy
 
 // ListComments retrieves comments for an issue.
 func (s *Store) ListComments(ctx context.Context, issueID string) ([]Comment, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.db.QueryContext(
+		ctx,
 		`SELECT id, issue_id, body, author, comment_type, created_at FROM comments
 		 WHERE issue_id = ? ORDER BY created_at ASC`, issueID,
 	)
@@ -568,7 +562,8 @@ func (s *Store) CreateHandoff(ctx context.Context, p CreateHandoffParams) (*Hand
 		return nil, err
 	}
 
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`INSERT INTO handoffs (issue_id, done, remaining, decisions, uncertain, author)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		p.IssueID, p.Done, p.Remaining, p.Decisions, p.Uncertain, p.Author,
@@ -582,7 +577,8 @@ func (s *Store) CreateHandoff(ctx context.Context, p CreateHandoffParams) (*Hand
 	}
 
 	h := &Handoff{}
-	err = s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(
+		ctx,
 		`SELECT id, issue_id, done, remaining, decisions, uncertain, author, created_at
 		 FROM handoffs WHERE id = ?`, handoffID,
 	).Scan(&h.ID, &h.IssueID, &h.Done, &h.Remaining, &h.Decisions, &h.Uncertain, &h.Author, &h.CreatedAt)
@@ -595,7 +591,8 @@ func (s *Store) CreateHandoff(ctx context.Context, p CreateHandoffParams) (*Hand
 // GetLatestHandoff returns the most recent handoff for an issue, or nil if none.
 func (s *Store) GetLatestHandoff(ctx context.Context, issueID string) (*Handoff, error) {
 	h := &Handoff{}
-	err := s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(
+		ctx,
 		`SELECT id, issue_id, done, remaining, decisions, uncertain, author, created_at
 		 FROM handoffs WHERE issue_id = ? ORDER BY created_at DESC LIMIT 1`, issueID,
 	).Scan(&h.ID, &h.IssueID, &h.Done, &h.Remaining, &h.Decisions, &h.Uncertain, &h.Author, &h.CreatedAt)
@@ -610,7 +607,8 @@ func (s *Store) GetLatestHandoff(ctx context.Context, issueID string) (*Handoff,
 
 // ListHandoffs returns all handoffs for an issue in chronological order.
 func (s *Store) ListHandoffs(ctx context.Context, issueID string) ([]Handoff, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.db.QueryContext(
+		ctx,
 		`SELECT id, issue_id, done, remaining, decisions, uncertain, author, created_at
 		 FROM handoffs WHERE issue_id = ? ORDER BY created_at ASC`, issueID,
 	)
@@ -633,7 +631,8 @@ func (s *Store) ListHandoffs(ctx context.Context, issueID string) ([]Handoff, er
 // DeleteIssue soft-deletes an issue by setting deleted_at.
 func (s *Store) DeleteIssue(ctx context.Context, id string) (*Issue, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`UPDATE issues SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
 		now, now, id,
 	)
@@ -647,7 +646,8 @@ func (s *Store) DeleteIssue(ctx context.Context, id string) (*Issue, error) {
 
 	// Return the deleted issue (GetIssue filters out deleted, so query directly).
 	issue := &Issue{}
-	err = s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(
+		ctx,
 		`SELECT id, project, title, description, status, priority, issue_type,
 		        owner, close_reason, branch, worktree, created_at, updated_at, closed_at, parent_id, deleted_at
 		 FROM issues WHERE id = ?`, id,
@@ -685,7 +685,8 @@ func (s *Store) AddDependency(ctx context.Context, fromID, toID, depType string)
 	if fromID == toID {
 		return fmt.Errorf("cannot add self-dependency on %s", fromID)
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.db.ExecContext(
+		ctx,
 		`INSERT INTO dependencies (from_id, to_id, dep_type) VALUES (?, ?, ?)
 		 ON CONFLICT DO NOTHING`,
 		fromID, toID, depType,
@@ -698,7 +699,8 @@ func (s *Store) AddDependency(ctx context.Context, fromID, toID, depType string)
 
 // RemoveDependency removes a dependency between two issues.
 func (s *Store) RemoveDependency(ctx context.Context, fromID, toID string) error {
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`DELETE FROM dependencies WHERE from_id = ? AND to_id = ?`,
 		fromID, toID,
 	)
@@ -740,7 +742,8 @@ func (s *Store) ListDependencies(ctx context.Context, id string) (*DependencyLis
 	}
 
 	// Issues that block this one (from_id=this, to_id=blocker).
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.db.QueryContext(
+		ctx,
 		`SELECT d.to_id, d.dep_type, i.title, i.status, i.priority
 		 FROM dependencies d JOIN issues i ON d.to_id = i.id
 		 WHERE d.from_id = ?
@@ -768,7 +771,8 @@ func (s *Store) ListDependencies(ctx context.Context, id string) (*DependencyLis
 	}
 
 	// Issues that this one blocks (from_id=dependent, to_id=this).
-	rows2, err := s.db.QueryContext(ctx,
+	rows2, err := s.db.QueryContext(
+		ctx,
 		`SELECT d.from_id, d.dep_type, i.title, i.status, i.priority
 		 FROM dependencies d JOIN issues i ON d.from_id = i.id
 		 WHERE d.to_id = ? AND d.dep_type = 'blocks'
@@ -797,7 +801,8 @@ func (s *Store) ListDependencies(ctx context.Context, id string) (*DependencyLis
 
 // AddLabel adds a label to an issue. No-op if already present.
 func (s *Store) AddLabel(ctx context.Context, issueID, label string) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.db.ExecContext(
+		ctx,
 		`INSERT OR IGNORE INTO labels (issue_id, label) VALUES (?, ?)`,
 		issueID, label,
 	)
@@ -809,7 +814,8 @@ func (s *Store) AddLabel(ctx context.Context, issueID, label string) error {
 
 // RemoveLabel removes a label from an issue.
 func (s *Store) RemoveLabel(ctx context.Context, issueID, label string) error {
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`DELETE FROM labels WHERE issue_id = ? AND label = ?`,
 		issueID, label,
 	)
@@ -825,7 +831,8 @@ func (s *Store) RemoveLabel(ctx context.Context, issueID, label string) error {
 
 // ListLabels returns all labels for an issue.
 func (s *Store) ListLabels(ctx context.Context, issueID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.db.QueryContext(
+		ctx,
 		`SELECT label FROM labels WHERE issue_id = ? ORDER BY label`, issueID,
 	)
 	if err != nil {
@@ -891,7 +898,8 @@ func (s *Store) SearchIssues(ctx context.Context, query, project string) ([]Issu
 
 // ListChildren returns all issues whose parent_id matches the given issue ID.
 func (s *Store) ListChildren(ctx context.Context, parentID string) ([]Issue, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.db.QueryContext(
+		ctx,
 		`SELECT id, project, title, description, status, priority, issue_type,
 		        owner, close_reason, branch, worktree, created_at, updated_at, closed_at, parent_id, deleted_at
 		 FROM issues WHERE parent_id = ? AND deleted_at IS NULL
@@ -921,7 +929,8 @@ func (s *Store) ListChildren(ctx context.Context, parentID string) ([]Issue, err
 // HasUnresolvedBlockers returns true if the issue has any open/in_progress blockers.
 func (s *Store) HasUnresolvedBlockers(ctx context.Context, id string) (bool, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(
+		ctx,
 		`SELECT COUNT(*) FROM dependencies d
 		 JOIN issues i ON d.to_id = i.id
 		 WHERE d.from_id = ? AND d.dep_type = 'blocks' AND i.status != 'closed'`, id,
@@ -993,7 +1002,8 @@ func (s *Store) GetNextIssue(ctx context.Context, project string) (*Issue, error
 // GetIssueByBranch finds an in-progress issue by its branch name within a project.
 func (s *Store) GetIssueByBranch(ctx context.Context, project, branch string) (*Issue, error) {
 	issue := &Issue{}
-	err := s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(
+		ctx,
 		`SELECT id, project, title, description, status, priority, issue_type,
 		        owner, close_reason, branch, worktree, created_at, updated_at, closed_at, parent_id, deleted_at
 		 FROM issues WHERE project = ? AND branch = ? AND status = 'in_progress' AND deleted_at IS NULL`, project, branch,
@@ -1018,7 +1028,8 @@ func (s *Store) ClaimIssue(ctx context.Context, id, owner string) (*Issue, error
 	// Atomic claim: only succeeds if issue is open, or already in_progress
 	// with the same owner (or no owner). Rejects closed issues and issues
 	// claimed by a different owner.
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`UPDATE issues SET status = 'in_progress', owner = ?, updated_at = ?
 		 WHERE id = ? AND deleted_at IS NULL
 		   AND (status = 'open'
@@ -1055,7 +1066,8 @@ func (s *Store) StartIssue(ctx context.Context, id, branch, worktree string) (*I
 	// Atomic start: succeeds if issue is open, or already in_progress with
 	// the same worktree (or no worktree). Rejects if in_progress with a
 	// different worktree.
-	result, err := s.db.ExecContext(ctx,
+	result, err := s.db.ExecContext(
+		ctx,
 		`UPDATE issues SET status = 'in_progress', branch = ?, worktree = ?, updated_at = ?
 		 WHERE id = ? AND deleted_at IS NULL
 		   AND (status = 'open'
@@ -1230,7 +1242,8 @@ func (s *Store) GetCriticalPath(ctx context.Context, project string) ([]Critical
 
 	// Step 2: Get all "blocks" dependencies where both sides are open.
 	// blockedBy[X] = set of issues that block X (X depends on them).
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.db.QueryContext(
+		ctx,
 		`SELECT d.from_id, d.to_id FROM dependencies d
 		 WHERE d.dep_type = 'blocks'`,
 	)

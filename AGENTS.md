@@ -142,9 +142,10 @@ Never `fmt.Println` or `log.Printf` for runtime logging.
 
 ### Component/DI (ADR-0004)
 
-Context-based generic DI: `component.Register[T](ctx, val)` / `component.MustGet[T](ctx)`.
-Components implement `Provider` interface with lifecycle `Start(ctx)`/`Stop(ctx)`.
-Sequential startup, reverse shutdown.
+Public `github.com/scotthaleen/go-app` lifecycle and typed registry.
+Components implement `app.Provider` and resolve dependencies with `app.MustGet[T]`
+at lifecycle boundaries. Startup topology is explicit and sequential; shutdown
+is reverse order. Runtime goroutines use `app.RuntimeContext`.
 
 ## Test Conventions
 
@@ -176,7 +177,7 @@ Recorded in `docs/adr/`. Key decisions:
 - ADR-0001: Client-server over HTTP, port 4747
 - ADR-0002: Pure Go SQLite (`modernc.org/sqlite`), CGO_ENABLED=0
 - ADR-0003: Two binaries (`issues`, `issue-server`), one module, shared `internal/`
-- ADR-0004: Context-based generic DI with lifecycle management
+- ADR-0004: Public go-app lifecycle and typed registry
 - ADR-0005: `go tool` directives for dev tooling (no global installs)
 - ADR-0006: Stdlib `net/http` with Go 1.22+ routing (no frameworks)
 - ADR-0007: CLI binary named `issues` (recommend `alias i=issues`)
@@ -187,13 +188,10 @@ Recorded in `docs/adr/`. Key decisions:
 ```
 cmd/cli/         CLI binary (issues) — cobra commands
 cmd/server/      Server binary (issue-server) — cobra + systemd
-internal/app/    Application orchestrator (startup/shutdown)
 internal/client/ HTTP client for the API
-internal/component/ Generic DI + lifecycle framework
 internal/config/ Viper config: per-repo .issues/config.yaml + env vars
-internal/logging/ slog + tint setup
-internal/server/ HTTP server, handlers, middleware
-internal/store/  SQLite store, goose migrations, domain types
+internal/server/ HTTP routes, handlers, and middleware
+internal/store/  Issue queries, SQLite policy, goose migrations, domain types
 internal/ui/     lipgloss styled CLI output
 internal/versioninfo/ CalVer build info
 docs/adr/        Architecture Decision Records
