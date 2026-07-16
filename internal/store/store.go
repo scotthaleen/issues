@@ -368,16 +368,26 @@ var validStatuses = map[string]bool{
 	"closed":      true,
 }
 
+var (
+	// ErrInvalidStatus indicates an unsupported issue status.
+	ErrInvalidStatus = errors.New("invalid issue status")
+	// ErrInvalidDependencyType indicates an unsupported dependency type.
+	ErrInvalidDependencyType = errors.New("invalid dependency type")
+	// ErrDependencyCycle indicates a self-dependency or cycle in the blocks graph.
+	ErrDependencyCycle = errors.New("dependency cycle")
+)
+
 // UpdateIssue updates an existing issue. Only non-nil fields are updated.
 func (s *Store) UpdateIssue(ctx context.Context, id string, p UpdateIssueParams) (*Issue, error) {
 	if p.Status != nil {
 		if !validStatuses[*p.Status] {
-			return nil, fmt.Errorf("invalid status %q: must be open, in_progress, or closed", *p.Status)
+			return nil, fmt.Errorf("%w %q: must be open, in_progress, or closed", ErrInvalidStatus, *p.Status)
 		}
 	}
 
 	sets := []string{}
 	args := []any{}
+	now := time.Now().UTC().Format(time.RFC3339)
 
 	if p.Title != nil {
 		sets = append(sets, "title = ?")
@@ -390,6 +400,21 @@ func (s *Store) UpdateIssue(ctx context.Context, id string, p UpdateIssueParams)
 	if p.Status != nil {
 		sets = append(sets, "status = ?")
 		args = append(args, *p.Status)
+		switch *p.Status {
+		case "closed":
+			sets = append(sets, "closed_at = COALESCE(closed_at, ?)", "branch = NULL", "worktree = NULL")
+			args = append(args, now)
+			sets = append(sets, "close_reason = ?")
+			if p.CloseReason != nil {
+				args = append(args, nilIfEmpty(*p.CloseReason))
+			} else {
+				args = append(args, nil)
+			}
+		case "open":
+			sets = append(sets, "closed_at = NULL", "close_reason = NULL", "branch = NULL", "worktree = NULL")
+		case "in_progress":
+			sets = append(sets, "closed_at = NULL", "close_reason = NULL")
+		}
 	}
 	if p.Priority != nil {
 		sets = append(sets, "priority = ?")
@@ -403,16 +428,16 @@ func (s *Store) UpdateIssue(ctx context.Context, id string, p UpdateIssueParams)
 		sets = append(sets, "owner = ?")
 		args = append(args, *p.Owner)
 	}
-	if p.CloseReason != nil {
-		sets = append(sets, "close_reason = ?")
+	if p.CloseReason != nil && p.Status == nil {
+		sets = append(sets, "close_reason = CASE WHEN status = 'closed' THEN ? ELSE NULL END")
 		args = append(args, *p.CloseReason)
 	}
-	if p.Branch != nil {
-		sets = append(sets, "branch = ?")
+	if p.Branch != nil && (p.Status == nil || *p.Status == "in_progress") {
+		sets = append(sets, "branch = CASE WHEN status = 'closed' THEN NULL ELSE ? END")
 		args = append(args, *p.Branch)
 	}
-	if p.Worktree != nil {
-		sets = append(sets, "worktree = ?")
+	if p.Worktree != nil && (p.Status == nil || *p.Status == "in_progress") {
+		sets = append(sets, "worktree = CASE WHEN status = 'closed' THEN NULL ELSE ? END")
 		args = append(args, *p.Worktree)
 	}
 	if p.ParentID != nil {
@@ -424,7 +449,6 @@ func (s *Store) UpdateIssue(ctx context.Context, id string, p UpdateIssueParams)
 		return s.GetIssue(ctx, id)
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339)
 	sets = append(sets, "updated_at = ?")
 	args = append(args, now)
 	args = append(args, id)
@@ -436,7 +460,7 @@ func (s *Store) UpdateIssue(ctx context.Context, id string, p UpdateIssueParams)
 		}
 		query += set
 	}
-	query += " WHERE id = ?"
+	query += " WHERE id = ? AND deleted_at IS NULL"
 
 	result, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
@@ -460,7 +484,7 @@ func (s *Store) CloseIssue(ctx context.Context, id, reason string) (*Issue, erro
 		ctx,
 		`UPDATE issues SET status = 'closed', close_reason = ?, closed_at = ?,
 		 branch = NULL, worktree = NULL, updated_at = ?
-		 WHERE id = ?`,
+		 WHERE id = ? AND deleted_at IS NULL`,
 		nilIfEmpty(reason), now, now, id,
 	)
 	if err != nil {
@@ -482,7 +506,8 @@ func (s *Store) ReopenIssue(ctx context.Context, id string) (*Issue, error) {
 	result, err := s.db.ExecContext(
 		ctx,
 		`UPDATE issues SET status = 'open', close_reason = NULL, closed_at = NULL,
-		 updated_at = ? WHERE id = ?`,
+		 branch = NULL, worktree = NULL, updated_at = ?
+		 WHERE id = ? AND deleted_at IS NULL`,
 		now, id,
 	)
 	if err != nil {
@@ -682,10 +707,43 @@ func (s *Store) IssueCount(ctx context.Context, project string) (int, error) {
 
 // AddDependency adds a dependency between two issues.
 func (s *Store) AddDependency(ctx context.Context, fromID, toID, depType string) error {
-	if fromID == toID {
-		return fmt.Errorf("cannot add self-dependency on %s", fromID)
+	switch depType {
+	case "blocks", "discovered-from", "related":
+	default:
+		return fmt.Errorf("%w %q: must be blocks, discovered-from, or related", ErrInvalidDependencyType, depType)
 	}
-	_, err := s.db.ExecContext(
+	if fromID == toID {
+		return fmt.Errorf("%w: cannot add self-dependency on %s", ErrDependencyCycle, fromID)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning dependency transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	if depType == "blocks" {
+		var createsCycle bool
+		err = tx.QueryRowContext(
+			ctx, `
+			WITH RECURSIVE reachable(id) AS (
+				SELECT to_id FROM dependencies WHERE from_id = ? AND dep_type = 'blocks'
+				UNION
+				SELECT d.to_id FROM dependencies d
+				JOIN reachable r ON d.from_id = r.id
+				WHERE d.dep_type = 'blocks'
+			)
+			SELECT EXISTS(SELECT 1 FROM reachable WHERE id = ?)`, toID, fromID,
+		).Scan(&createsCycle)
+		if err != nil {
+			return fmt.Errorf("checking dependency cycle: %w", err)
+		}
+		if createsCycle {
+			return fmt.Errorf("%w: adding %s blocked by %s", ErrDependencyCycle, fromID, toID)
+		}
+	}
+
+	_, err = tx.ExecContext(
 		ctx,
 		`INSERT INTO dependencies (from_id, to_id, dep_type) VALUES (?, ?, ?)
 		 ON CONFLICT DO NOTHING`,
@@ -693,6 +751,9 @@ func (s *Store) AddDependency(ctx context.Context, fromID, toID, depType string)
 	)
 	if err != nil {
 		return fmt.Errorf("adding dependency: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing dependency: %w", err)
 	}
 	return nil
 }
@@ -933,7 +994,8 @@ func (s *Store) HasUnresolvedBlockers(ctx context.Context, id string) (bool, err
 		ctx,
 		`SELECT COUNT(*) FROM dependencies d
 		 JOIN issues i ON d.to_id = i.id
-		 WHERE d.from_id = ? AND d.dep_type = 'blocks' AND i.status != 'closed'`, id,
+		 WHERE d.from_id = ? AND d.dep_type = 'blocks'
+		   AND i.status != 'closed' AND i.deleted_at IS NULL`, id,
 	).Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("checking blockers for %s: %w", id, err)
@@ -955,6 +1017,7 @@ func (s *Store) ListReadyIssues(ctx context.Context, project string) ([]Issue, e
 	              WHERE d.from_id = i.id
 	                AND d.dep_type = 'blocks'
 	                AND blocker.status != 'closed'
+	                AND blocker.deleted_at IS NULL
 	            )`
 	args := []any{}
 

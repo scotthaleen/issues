@@ -349,6 +349,46 @@ func TestUpdateIssue_NotFound(t *testing.T) {
 	resp.Body.Close() //nolint:errcheck
 }
 
+func TestUpdateIssue_InvalidStatus(t *testing.T) {
+	ts := newTestServer(t)
+	issue := createIssue(t, ts, "p", "Invalid status")
+
+	resp := mustPatch(t, ts.URL+"/issues/"+issue.ID, toJSON(t, map[string]any{"status": "invalid"}))
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+}
+
+// --- Dependencies ---
+
+func TestAddDependency_Validation(t *testing.T) {
+	ts := newTestServer(t)
+	a := createIssue(t, ts, "p", "A")
+	b := createIssue(t, ts, "p", "B")
+
+	resp := mustPost(t, ts.URL+"/issues/"+a.ID+"/deps", "application/json",
+		toJSON(t, map[string]any{"to_id": b.ID, "dep_type": "invalid"}))
+	resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid type status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+
+	resp = mustPost(t, ts.URL+"/issues/"+a.ID+"/deps", "application/json",
+		toJSON(t, map[string]any{"to_id": b.ID, "dep_type": "blocks"}))
+	resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("first dependency status = %d, want %d", resp.StatusCode, http.StatusCreated)
+	}
+
+	resp = mustPost(t, ts.URL+"/issues/"+b.ID+"/deps", "application/json",
+		toJSON(t, map[string]any{"to_id": a.ID, "dep_type": "blocks"}))
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("cycle status = %d, want %d", resp.StatusCode, http.StatusConflict)
+	}
+}
+
 // --- Close / Reopen ---
 
 func TestCloseAndReopenIssue(t *testing.T) {
